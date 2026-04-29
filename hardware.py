@@ -4,7 +4,7 @@ import time
 import threading
 
 class GateController:
-    def __init__(self, simulate=True, baudrate=9600, timeout=1):
+    def __init__(self, simulate=True, baudrate=9600, timeout=0.1):
         self.simulate = simulate
         self.baudrate = baudrate
         self.timeout = timeout

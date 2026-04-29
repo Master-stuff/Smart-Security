@@ -1,32 +1,28 @@
 from flask import Flask, render_template, Response, jsonify, request
 from scanner import ALPRScanner
-import db
-import threading
-import cv2
+from db import DatabaseManager
 import time
 from hardware import GateController
 
 app = Flask(__name__)
 
 # System initialization
-db.setup()
+db_manager = DatabaseManager()
 arduino = GateController(simulate=False)
-scanner = ALPRScanner(arduino_controller=arduino)
+scanner = ALPRScanner(db_manager=db_manager, arduino_controller=arduino)
 
-# Start background capture
-threading.Thread(target=scanner.start_scanning, daemon=True).start()
+# Start the optimized background capture and inference threads
+scanner.start_scanning()
 
 def gen_frames():
-    """Generator for MJPEG video stream."""
+    """High-performance generator for MJPEG video stream."""
     while True:
-        frame = scanner.read_frame()
-        if frame is not None:
-            ret, buffer = cv2.imencode('.jpg', frame)
-            if ret:
-                frame_bytes = buffer.tobytes()
-                yield (b'--frame\r\n'
-                       b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
-        time.sleep(0.05)
+        frame_bytes = scanner.get_jpeg_bytes()
+        if frame_bytes is not None:
+            yield (b'--frame\r\n'
+                   b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
+        # Tiny sleep to yield thread control and prevent 100% CPU lock in generator
+        time.sleep(0.01)
 
 @app.route('/')
 def index():
@@ -44,29 +40,29 @@ def get_status():
 
 @app.route('/api/history')
 def get_history():
-    return jsonify(db.fetch_history())
+    return jsonify(db_manager.fetch_history())
 
 @app.route('/api/stats')
 def get_stats():
-    return jsonify(db.fetch_stats())
+    return jsonify(db_manager.fetch_stats())
 
 @app.route('/api/authorized', methods=['GET', 'POST', 'DELETE'])
 def handle_vip_plates():
     if request.method == 'GET':
-        return jsonify(db.fetch_vips())
+        return jsonify(db_manager.fetch_vips())
     
     elif request.method == 'POST':
         data = request.json
         matricule = data.get('matricule')
         if matricule:
-            success = db.add_vip(matricule)
+            success = db_manager.add_vip(matricule)
             return jsonify({"success": success})
         return jsonify({"success": False}), 400
         
     elif request.method == 'DELETE':
         matricule = request.args.get('matricule')
         if matricule:
-            db.remove_vip(matricule)
+            db_manager.remove_vip(matricule)
             return jsonify({"success": True})
         return jsonify({"success": False}), 400
 
@@ -83,6 +79,7 @@ def get_arduino_status():
     return jsonify({"status": status, "connected": arduino.serial_conn is not None})
 
 if __name__ == '__main__':
-    print("\n--- ALPR DASHBOARD SERVER STARTED ---")
+    print("\n--- HIGH-PERFORMANCE ALPR DASHBOARD SERVER STARTED ---")
     print("Access at: http://localhost:5000")
+    # threaded=True allows multiple clients to view the ultra-fast MJPEG stream
     app.run(host='0.0.0.0', port=5000, debug=False, threaded=True)
