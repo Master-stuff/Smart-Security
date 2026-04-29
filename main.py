@@ -1,25 +1,25 @@
 from flask import Flask, render_template, Response, jsonify, request
-from camera import CameraSystem
-import database
+from scanner import ALPRScanner
+import db
 import threading
 import cv2
 import time
-from arduino_controller import ArduinoController
+from hardware import GateController
 
 app = Flask(__name__)
 
-# Initialisation du système
-database.init_db()
-arduino = ArduinoController(simulate=False)
-cam_system = CameraSystem(arduino_controller=arduino)
+# System initialization
+db.setup()
+arduino = GateController(simulate=False)
+scanner = ALPRScanner(arduino_controller=arduino)
 
-# Lancement de la capture en arrière-plan
-threading.Thread(target=cam_system.update, daemon=True).start()
+# Start background capture
+threading.Thread(target=scanner.start_scanning, daemon=True).start()
 
 def gen_frames():
-    """Générateur pour le flux vidéo MJPEG."""
+    """Generator for MJPEG video stream."""
     while True:
-        frame = cam_system.get_frame()
+        frame = scanner.read_frame()
         if frame is not None:
             ret, buffer = cv2.imencode('.jpg', frame)
             if ret:
@@ -39,34 +39,34 @@ def video_feed():
 
 @app.route('/api/status')
 def get_status():
-    with cam_system.lock:
-        return jsonify(cam_system.last_result)
+    with scanner.lock:
+        return jsonify(scanner.last_result)
 
 @app.route('/api/history')
 def get_history():
-    return jsonify(database.get_history())
+    return jsonify(db.fetch_history())
 
 @app.route('/api/stats')
 def get_stats():
-    return jsonify(database.get_stats())
+    return jsonify(db.fetch_stats())
 
 @app.route('/api/authorized', methods=['GET', 'POST', 'DELETE'])
-def manage_authorized():
+def handle_vip_plates():
     if request.method == 'GET':
-        return jsonify(database.get_authorized_list())
+        return jsonify(db.fetch_vips())
     
     elif request.method == 'POST':
         data = request.json
         matricule = data.get('matricule')
         if matricule:
-            success = database.add_authorized(matricule)
+            success = db.add_vip(matricule)
             return jsonify({"success": success})
         return jsonify({"success": False}), 400
         
     elif request.method == 'DELETE':
         matricule = request.args.get('matricule')
         if matricule:
-            database.remove_authorized(matricule)
+            db.remove_vip(matricule)
             return jsonify({"success": True})
         return jsonify({"success": False}), 400
 
@@ -83,6 +83,6 @@ def get_arduino_status():
     return jsonify({"status": status, "connected": arduino.serial_conn is not None})
 
 if __name__ == '__main__':
-    print("\n--- SERVEUR DASHBOARD ALPR DÉMARRÉ ---")
-    print("Accédez à : http://localhost:5000")
+    print("\n--- ALPR DASHBOARD SERVER STARTED ---")
+    print("Access at: http://localhost:5000")
     app.run(host='0.0.0.0', port=5000, debug=False, threaded=True)

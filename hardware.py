@@ -3,7 +3,7 @@ import serial.tools.list_ports
 import time
 import threading
 
-class ArduinoController:
+class GateController:
     def __init__(self, simulate=True, baudrate=9600, timeout=1):
         self.simulate = simulate
         self.baudrate = baudrate
@@ -84,11 +84,11 @@ class ArduinoController:
                     return "ERROR: Connection lost"
             return "ERROR: Not connected"
 
-    def indicate_scan(self):
+    def flash_scan_led(self):
         """Triggered when any plate is scanned (Pin 8)."""
         self.send_command("SCAN")
 
-    def indicate_authorized(self):
+    def open_gate(self):
         """Triggered when an authorized plate is scanned (Pin 12)."""
         self.send_command("AUTHORIZED")
 
