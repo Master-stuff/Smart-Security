@@ -12,3 +12,8 @@ venv.bak/
 *.log
 .vscode/
 .idea/
+old/
+export_data.py
+yassine/
+datasets/
+
