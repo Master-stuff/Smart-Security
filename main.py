@@ -7,21 +7,23 @@ import collections
 import re
 import threading
 from ultralytics import YOLO
+from Scripts.serial_controller import GateSerialController
 
 # ==============================================================================
 # 1. GLOBAL CONFIGURATION
 # ==============================================================================
 CONFIG = {
-    "camera_url": "http://10.200.39.152:4747/video",
+    "camera_url": "http://10.19.201.216:4747/video",
     "model_obb": r"./models/best_plate_obb.pt",
     "model_ocr": r"./models/yolo26n_ocr_best_v2.pt",
     "target_fps": 10,
     "max_buffer_size": 8,
     "cooldown_sec": 30,
+    "serial_port": "COM4",
     
     # DATABASE FORMAT: Stored as Tuples (Left_Numbers, Arabic_Letter, Right_Numbers)
     "allowed_plates": {
-        ("37848", "ب", "40"), 
+        ("14209", "ب", "40"), 
         ("45703", "ه", "6"), 
         ("1111", "ج", "22")
     }
@@ -75,6 +77,7 @@ class GateController:
         self.locked_plate = None
         self.last_log_time = 0
         self.current_status = "WAITING..."
+        self.serial_ctrl = GateSerialController(port=config.get("serial_port", "COM3"))
         
         # UI Mapping: Translates Arabic to Latin ONLY for the OpenCV display to avoid rendering bugs
         self.ui_map = {
@@ -126,6 +129,7 @@ class GateController:
                     self._log_action(best_plate, "🟢 ACCESS GRANTED", avg_conf)
                     self.current_status = f"GRANTED: {ui_string}"
                     # --> INSERT ARDUINO/HARDWARE TRIGGER HERE <--
+                    self.serial_ctrl.open_gate()
                 else:
                     self._log_action(best_plate, "🔴 ACCESS DENIED", avg_conf)
                     self.current_status = f"DENIED: {ui_string}"
