@@ -42,3 +42,9 @@ class GateSerialController:
                     print("⚙️ Sent OPEN command to Gate after reconnect")
                 except Exception as e:
                     pass
+
+    def close(self):
+        if self.ser and self.ser.is_open:
+            self.ser.close()
+            print("🔌 Serial connection closed safely")
+            self.connected = False

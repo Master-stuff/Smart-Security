@@ -281,6 +281,8 @@ class ALPREngine:
         finally:
             print("🛑 Shutting down system safely...")
             stream.stop()
+            if hasattr(self, 'gate') and hasattr(self.gate, 'serial_ctrl'):
+                self.gate.serial_ctrl.close()
             cv2.destroyAllWindows()
 
 # ==============================================================================
