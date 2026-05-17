@@ -1,0 +1,9 @@
+flask
+flask-cors
+gunicorn
+pyserial
+opencv-python
+numpy
+requests
+ultralytics
+roboflow

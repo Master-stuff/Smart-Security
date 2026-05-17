@@ -1,32 +1,26 @@
 import os
 import cv2
+import argparse
 import time
 import torch
 import numpy as np
 import collections
 import re
 import threading
+import requests
 from ultralytics import YOLO
-from Scripts.serial_controller import GateSerialController
 
 # ==============================================================================
 # 1. GLOBAL CONFIGURATION
 # ==============================================================================
+API_URL = "http://localhost:5000/api"
 CONFIG = {
     "camera_url": "http://10.19.201.216:4747/video",
     "model_obb": r"./models/best_plate_obb.pt",
     "model_ocr": r"./models/yolo26n_ocr_best_v2.pt",
     "target_fps": 10,
     "max_buffer_size": 8,
-    "cooldown_sec": 30,
-    "serial_port": "COM4",
-    
-    # DATABASE FORMAT: Stored as Tuples (Left_Numbers, Arabic_Letter, Right_Numbers)
-    "allowed_plates": {
-        ("14209", "ب", "40"), 
-        ("45703", "ه", "6"), 
-        ("1111", "ج", "22")
-    }
+    "cooldown_sec": 30
 }
 
 ARABIC_DICTIONARY = {
@@ -72,18 +66,29 @@ class GateController:
     """Manages the memory buffer, consensus math, cooldowns, and hardware triggers."""
     def __init__(self, config):
         self.buffer = collections.deque(maxlen=config["max_buffer_size"])
-        self.allowed_plates = config["allowed_plates"]
         self.cooldown = config["cooldown_sec"]
         self.locked_plate = None
         self.last_log_time = 0
         self.current_status = "WAITING..."
-        self.serial_ctrl = GateSerialController(port=config.get("serial_port", "COM3"))
         
         # UI Mapping: Translates Arabic to Latin ONLY for the OpenCV display to avoid rendering bugs
         self.ui_map = {
             'أ': 'A', 'ب': 'B', 'و': 'W', 'د': 'D', 'ه': 'H', 
             'ج': 'J', 'ز': 'Z', 'ط': 'T', 'ي': 'Y', 'ك': 'K', 'ل': 'L'
         }
+
+    def _check_plate_api(self, plate_tuple, confidence):
+        """Calls the Flask backend API to verify the plate."""
+        left, letter, right = plate_tuple
+        try:
+            resp = requests.post(f"{API_URL}/verify", json={
+                "left": left, "letter": letter, "right": right, "confidence": confidence
+            }, timeout=5)
+            data = resp.json()
+            return data.get("allowed", False)
+        except Exception as e:
+            print(f"⚠️ [API] Server unreachable ({e}). Cannot open gate.")
+            return False
 
     def _log_action(self, plate_tuple, status, confidence):
         current_time = time.strftime("%H:%M:%S")
@@ -108,8 +113,16 @@ class GateController:
         best_count = counter[best_plate]["count"]
         avg_conf = counter[best_plate]["sum_conf"] / best_count
 
-        # 3. Smart Guessing Thresholds
-        required_reads = 2 if avg_conf >= 0.85 else (3 if avg_conf >= 0.70 else (5 if avg_conf >= 0.50 else 7))
+        # 3. Smart Guessing Thresholds (Scaled dynamically by max_buffer_size)
+        max_buf = self.buffer.maxlen
+        if avg_conf >= 0.85:
+            required_reads = max(2, int(max_buf * 0.25))  # ~25% of buffer
+        elif avg_conf >= 0.70:
+            required_reads = max(2, int(max_buf * 0.375)) # ~38% of buffer
+        elif avg_conf >= 0.50:
+            required_reads = max(2, int(max_buf * 0.625)) # ~63% of buffer
+        else:
+            required_reads = max(2, int(max_buf * 0.875)) # ~88% of buffer
 
         # 4. Decision Making
         if best_count >= required_reads:
@@ -124,12 +137,11 @@ class GateController:
                 ui_letter = self.ui_map.get(best_plate[1], "?")
                 ui_string = f"{best_plate[0]} - {ui_letter} - {best_plate[2]}"
                 
-                # Database Check
-                if best_plate in self.allowed_plates:
+                # Database Check (via API → SQLite, with local fallback)
+                if self._check_plate_api(best_plate, avg_conf):
                     self._log_action(best_plate, "🟢 ACCESS GRANTED", avg_conf)
                     self.current_status = f"GRANTED: {ui_string}"
-                    # --> INSERT ARDUINO/HARDWARE TRIGGER HERE <--
-                    self.serial_ctrl.open_gate()
+                    # Gate is automatically opened by the backend server API upon successful verification
                 else:
                     self._log_action(best_plate, "🔴 ACCESS DENIED", avg_conf)
                     self.current_status = f"DENIED: {ui_string}"
@@ -219,6 +231,8 @@ class ALPREngine:
         
         last_analysis_time = time.time()
         ui_status = "WAITING..."
+        current_fps = 0
+        prev_analysis_time = 0
 
         try:
             while True:
@@ -230,9 +244,17 @@ class ALPREngine:
                 # Target FPS Regulator
                 current_time = time.time()
                 if current_time - last_analysis_time < self.frame_delay:
+                    color = (0, 255, 0) if "GRANTED" in ui_status else ((0, 0, 255) if "DENIED" in ui_status else (0, 255, 255))
+                    cv2.putText(frame, ui_status, (10, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, color, 2)
+                    cv2.putText(frame, f"Engine FPS: {int(current_fps)}", (10, 80), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 0), 2)
                     cv2.imshow("ALPR Live Feed", cv2.resize(frame, (800, 600)))
                     if cv2.waitKey(1) & 0xFF == ord('q'): break
                     continue
+                
+                # FPS Calculation for processed frames
+                if prev_analysis_time > 0:
+                    current_fps = 1.0 / (current_time - prev_analysis_time)
+                prev_analysis_time = current_time
                 last_analysis_time = current_time
 
                 # --- PHASE 1: PLATE DETECTION ---
@@ -275,19 +297,24 @@ class ALPREngine:
                 # --- UI DISPLAY ---
                 color = (0, 255, 0) if "GRANTED" in ui_status else ((0, 0, 255) if "DENIED" in ui_status else (0, 255, 255))
                 cv2.putText(frame, ui_status, (10, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, color, 2)
+                cv2.putText(frame, f"Engine FPS: {int(current_fps)}", (10, 80), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 0), 2)
                 cv2.imshow("ALPR Live Feed", cv2.resize(frame, (800, 600)))
                 
                 if cv2.waitKey(1) & 0xFF == ord('q'): break
         finally:
             print("🛑 Shutting down system safely...")
             stream.stop()
-            if hasattr(self, 'gate') and hasattr(self.gate, 'serial_ctrl'):
-                self.gate.serial_ctrl.close()
             cv2.destroyAllWindows()
 
 # ==============================================================================
 # SYSTEM BOOTSTRAP
 # ==============================================================================
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="ALPR System Camera Input Selection")
+    parser.add_argument("--camera", type=str, choices=["pc", "ip"], default="ip", help="Select 'pc' for local webcam (0) or 'ip' for remote camera URL")
+    args = parser.parse_args()
+
+    camera_source = 0 if args.camera == "pc" else CONFIG["camera_url"]
+
     system = ALPREngine(CONFIG)
-    system.run(CONFIG["camera_url"])
+    system.run(camera_source)

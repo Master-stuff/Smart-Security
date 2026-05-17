@@ -1,82 +1,173 @@
-# Smart Security ALPR System 🚗📷
+# 🚗 Smart Security ALPR — System Architecture & Documentation
 
-An Automated License Plate Recognition (ALPR) system tailored for **Moroccan License Plates**. This project uses a two-stage YOLOv26 pipeline to first detect the license plate using Oriented Bounding Boxes (OBB), warp the perspective to flatten it, and then perform Optical Character Recognition (OCR) to read the Arabic characters and numbers.
+Welcome to the **Smart Security Automatic License Plate Recognition (ALPR)** management system. This repository contains a production-ready, distributed parking security ecosystem. The system captures video frames via camera, performs high-precision deep learning object detection (OBB) and OCR (Optical Character Recognition) to extract license plates, and validates them against an SQLite database to actuate a physical gate via Arduino.
 
-It includes a built-in consensus algorithm to filter out false reads and a mock gate controller database for access management.
+---
 
-## Features ✨
-* **Two-Stage YOLOv26 Pipeline**: 
-  1. `best_plate_obb.pt`: Detects plates at any angle using OBB.
-  2. `yolo26n_ocr_best_v2.pt`: Highly accurate OCR trained specifically on Moroccan plate characters (Arabic letters + numbers).
-* **Multi-threaded Video Stream**: Ensures zero lag by offloading OpenCV camera reading to a background thread.
-* **1D-NMS & Consensus Buffer**: Prevents duplicate character detections and requires multiple consecutive identical reads before granting/denying access to avoid false positives.
-* **Arduino Hardware Integration**: Communicates via serial port to control a physical servo motor (barrier gate) when access is granted.
-* **Smartphone Camera Support**: Stream directly from your phone using apps like DroidCam.
+## 📐 1. System Architecture & Communication
 
-## Prerequisites 🛠️
-You will need an NVIDIA GPU (e.g., RTX 3070, 4050) for real-time performance, though it can run on CPU at a lower frame rate.
+The system is designed with a **decoupled microservices architecture** divided into four major layers:
 
-* Python 3.8+
-* PyTorch (with CUDA support)
-* OpenCV (`opencv-python`)
-* Ultralytics (`ultralytics`)
-* PySerial (`pyserial`)
-* (Optional) An Arduino board and a Servo motor for physical gate control.
+```
+                  +-----------------------------------+
+                  |      Web Dashboard (Frontend)     |
+                  |     HTML5 / Vanilla CSS / JS      |
+                  +-----------------------------------+
+                                    |
+                         JSON HTTP Polling / POSTs
+                                    v
++-----------------+       HTTP POST /api/verify      +-----------------------------------+
+|  AI OCR Engine  | -------------------------------> |            Flask API              |
+|  OpenCV / YOLO  |                                  |   Python 3 / SQLite3 / Serial     |
++-----------------+                                  +-----------------------------------+
+                                                                      |
+                                                                  USB Serial
+                                                                 (OPEN\n, 9600)
+                                                                      v
+                                                     +-----------------------------------+
+                                                     |        Arduino Gate Controller    |
+                                                     |          gate_controller.ino      |
+                                                     +-----------------------------------+
+```
 
-## Installation 📥
-1. Clone this repository to your local machine.
-2. Ensure you have your Python environment activated (e.g., `env\Scripts\activate`).
-3. Install the required dependencies:
-   ```bash
-   pip install ultralytics opencv-python torch torchvision torchaudio pyserial
+### Component Breakdown
+1. **Frontend (Dashboard):** A pure HTML5/CSS3/Vanilla JS single-page web app styled with glassmorphism. It queries the backend API every 2 seconds for live statuses, logs, analytics, and parking states. It also features button triggers for direct manual gate control and database resets.
+2. **Flask Backend:** Coordinates the entire system. It acts as the **exclusive owner of the Arduino USB serial connection** to prevent COM port conflicts, processes OCR plate verifications, manages plate database configurations, calculates complex aggregates for charts, and logs transactions.
+3. **AI OCR Engine:** A standalone OpenCV video capture script. It feeds video frames through custom YOLO OBB (Oriented Bounding Boxes) and OCR models, groups reading segments to achieve a robust consensus, and makes a lightweight HTTP POST to the backend for verification.
+4. **Arduino Controller:** Receives commands over USB serial to actuate a 5V/12V physical relay driving the gate barrier mechanism.
+
+---
+
+## 🗄️ 2. Database Schema
+
+The system persists configurations, access history, and counter states inside an **SQLite** database file (`parking.db`).
+
+### Table: `allowed_plates`
+Stores registered vehicles authorized to enter the parking facility.
+* **`id`** (`INTEGER`, Primary Key, Auto-increment)
+* **`left_numbers`** (`TEXT`, Not Null) - *e.g., "14209"*
+* **`arabic_letter`** (`TEXT`, Not Null) - *e.g., "ب"*
+* **`right_numbers`** (`TEXT`, Not Null) - *e.g., "40"*
+* **`owner_name`** (`TEXT`, Default '') - Name of vehicle owner.
+* **`created_at`** (`TIMESTAMP`, Default `CURRENT_TIMESTAMP`)
+
+### Table: `entry_logs`
+Logs every single physical access attempt captured by the camera.
+* **`id`** (`INTEGER`, Primary Key, Auto-increment)
+* **`left_numbers`** (`TEXT`, Not Null)
+* **`arabic_letter`** (`TEXT`, Not Null)
+* **`right_numbers`** (`TEXT`, Not Null)
+* **`status`** (`TEXT`, Not Null) - `GRANTED` or `DENIED`.
+* **`confidence`** (`REAL`, Default 0.0) - Confidence percentage of the OCR detection.
+* **`timestamp`** (`TIMESTAMP`, Default `CURRENT_TIMESTAMP`)
+
+### Table: `parking_state`
+A persistent singleton config table holding the live state of the parking space.
+* **`id`** (`INTEGER`, Primary Key, Checked to be `1`)
+* **`cars_in_parking`** (`INTEGER`, Default `0`)
+
+---
+
+## 🔌 3. Backend REST API Specifications
+
+The backend serves JSON endpoints over port `5000`.
+
+| Method | Endpoint | Description | Request Payload (JSON) / Query Params | Response Example (JSON) |
+|:---|:---|:---|:---|:---|
+| **POST** | `/api/verify` | Called by camera to verify plate, log attempt, open gate & increment parking counter if allowed | `{ "left": "14209", "letter": "ب", "right": "40", "confidence": 0.92 }` | `{ "allowed": true, "status": "GRANTED", "plate": "14209 \| ب \| 40" }` |
+| **GET** | `/api/plates` | Retrieve all registered authorized vehicles | *None* | `[ { "id": 1, "left_numbers": "14209", "arabic_letter": "ب", "right_numbers": "40", "owner_name": "John Doe" } ]` |
+| **POST** | `/api/plates` | Register a new authorized vehicle | `{ "left": "12345", "letter": "ه", "right": "6", "owner": "Alice" }` | `{ "message": "Plate added successfully" }` |
+| **DELETE**| `/api/plates/<id>` | Delete an authorized vehicle by database ID | *None* | `{ "message": "Plate deleted successfully" }` |
+| **GET** | `/api/logs` | Retrieve recent entry logs | `?limit=50` | `[ { "id": 12, "timestamp": "2026-05-17 14:15", "left_numbers": "14209", "arabic_letter": "ب", "right_numbers": "40", "confidence": 0.92, "status": "GRANTED" } ]` |
+| **GET** | `/api/parking` | Retrieve the dynamic count of vehicles inside the lot | *None* | `{ "cars_in_parking": 3 }` |
+| **POST** | `/api/parking/reset` | Resets the parking lot count back to 0 | *None* | `{ "message": "Parking count reset" }` |
+| **POST** | `/api/gate/open` | Triggers a manual open command to the Arduino gate | *None* | `{ "message": "Gate opened" }` |
+| **GET** | `/api/stats` | High-level statistics for dashboard layout | *None* | `{ "total_plates": 4, "total_entries": 124, "granted": 80, "denied": 44, "today_entries": 18 }` |
+| **GET** | `/api/analytics`| Aggregate data for active Chart.js visual charts | `?days=7` | `{"hourly": [0,0,12,4,...], "daily_trend": [{"day":"2026-05-17", "count": 18}], ...}` |
+| **GET** | `/api/exports/plates`| Download full list of registered vehicles as a native CSV file | *None* | *CSV download file* (UTF-8 BOM supported) |
+| **GET** | `/api/exports/logs`  | Download entire access history database as a native CSV file | *None* | *CSV download file* (UTF-8 BOM supported) |
+
+---
+
+## 💿 4. Arduino Gate Controller
+
+The physical gate barrier runs a simple, failsafe receiver program that communicates at a **9600 baud rate** on a configurable USB interface COM Port (defaults to `COM3` in Python).
+
+### Arduino Hookup
+* **Signal Pin:** Digital Pin `7` is wired to the Relay IN pin.
+* **Actuation Duration:** Sets Pin 7 **HIGH** for 3 seconds (`3000ms`) to operate the gate barrier, then returns it **LOW** to close it.
+
+---
+
+## 🚀 5. How to Run the System
+
+Follow these steps in order to start up the entire application successfully.
+
+### Prerequisites
+* Python 3.8+ installed on your system.
+* Virtual environment (`env`) set up in the root directory with all requirements installed:
+  * Backend dependencies: `flask`, `flask-cors`, `gunicorn`, `pyserial`
+  * AI dependencies: `ultralytics`, `opencv-python`, `requests`
+* **GPU Inference (Important):** You must install PyTorch with CUDA support to prevent lag:
+  `pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124`
+
+---
+
+### Step 1: Upload the Arduino Sketch
+1. Open Arduino IDE.
+2. Load the sketch from `arduino_code/gate_controller/gate_controller.ino`.
+3. Connect your Arduino board via USB and select the correct Board and Port (e.g. COM3).
+4. Click **Upload**. Close Arduino IDE (to release the COM port!).
+
+---
+
+### Step 2: Start the Backend Server
+1. Open a PowerShell terminal.
+2. Navigate to the `backend` directory:
+   ```powershell
+   cd backend
    ```
-4. Ensure the `models/` folder contains the necessary `.pt` weights:
-   * `models/best_plate_obb.pt`
-   * `models/yolo26n_ocr_best_v2.pt`
+3. Run the server using the root virtual environment python interpreter (and set UTF-8 encoding to prevent Windows crashes on emojis):
+   ```powershell
+   $env:PYTHONIOENCODING="utf-8"
+   ..\env\Scripts\python.exe server.py
+   ```
+*The server will initialize `parking.db`, open the connection to your Arduino on `COM3`, and host the API server on `http://127.0.0.1:5000`.*
 
-## Usage 🚀
+---
 
-### 1. Set up your Camera
-This system is designed to use an IP Camera stream (like your smartphone). 
-1. Install **DroidCam** on your iOS/Android device.
-2. Ensure your phone and PC are on the same Wi-Fi network.
-3. Open DroidCam and note the IP address and port (e.g., `10.200.39.152:4747`).
+### Step 3: Run the AI Vision Engine
+1. Open a second PowerShell terminal.
+2. Navigate to the `camera` directory:
+   ```powershell
+   cd camera
+   ```
+3. Execute the script with your desired camera source using the root virtual environment:
+   * **PC Built-in Webcam:**
+     ```powershell
+     ..\env\Scripts\python.exe main.py --camera pc
+     ```
+   * **Remote IP Stream Camera:**
+     ```powershell
+     ..\env\Scripts\python.exe main.py --camera ip
+     ```
 
-### 2. Configure the System
-Open `main.py` and modify the `CONFIG` dictionary at the top of the file:
-```python
-CONFIG = {
-    "camera_url": "http://YOUR_PHONE_IP:4747/video", # Update this with your DroidCam IP
-    "model_obb": r"./models/best_plate_obb.pt",
-    "model_ocr": r"./models/yolo26n_ocr_best_v2.pt",
-    "target_fps": 10,
-    "serial_port": "COM3", # Update with your Arduino's COM port
-    
-    # Add allowed plates here (Left_Numbers, Arabic_Letter, Right_Numbers)
-    "allowed_plates": {
-        ("37848", "ب", "40"), 
-        ("45703", "ه", "6"), 
-    }
-}
-```
+---
 
-### 3. Setup Hardware Gate (Optional)
-If using the physical gate:
-1. Connect a Servo motor to Pin 9 of your Arduino.
-2. Upload the `arduino_code/gate_controller/gate_controller.ino` sketch to your Arduino board using the Arduino IDE.
-3. Make sure the `serial_port` in `CONFIG` matches the port your Arduino is connected to.
+### Step 4: Open the Web Dashboard
+Since the Frontend is built using standard Vanilla JavaScript, there is no build or compilation step!
 
-### 4. Run the System
-Execute the main script:
-```bash
-python main.py
-```
-* A window will pop up showing the live feed and the access status (🟢 GRANTED or 🔴 DENIED).
-* Press `q` to safely shut down the system.
+* **Option A (Easiest):** Open your file explorer, navigate to `frontend/`, and double-click `index.html`. It will open in your default browser.
+* **Option B (HTTP server):** Run `python -m http.server 8000` inside the `frontend` folder, and navigate your browser to `http://localhost:8000`.
 
-## Project Structure 📁
-* `main.py`: The core ALPR engine, threading, and gate control logic.
-* `ALPR_live.py`: Legacy/Alternative live script.
-* `Scripts/`: Utility scripts for dataset processing, YOLO training (`training_CV.py`), dataset warping (`warp_ds.py`), and the Python-to-Arduino bridge (`serial_controller.py`).
-* `arduino_code/`: Contains the Arduino sketch (`gate_controller.ino`) for physical gate operation.
-* `models/`: Contains the YOLOv26 PyTorch weights.
+---
+
+## 🛠️ 6. Troubleshooting
+
+### 🔌 "Access Denied" or "COM Port busy"
+* Make sure you have closed the Arduino IDE Serial Monitor before booting `server.py`. Only one program can use a COM Port at a time on Windows.
+* Ensure you are not running two instances of `server.py` at the same time.
+
+### 🌐 Frontend and Backend not connecting
+* The frontend uses `http://127.0.0.1:5000` as its API target. Make sure your Flask backend starts up on `127.0.0.1` (which it does automatically).
+* On Windows, avoid using `localhost` in browser endpoints if IPv6 conflicts are present; always navigate to explicit IPv4 loopbacks.
