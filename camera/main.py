@@ -15,7 +15,7 @@ from ultralytics import YOLO
 # ==============================================================================
 API_URL = "http://localhost:5000/api"
 CONFIG = {
-    "camera_url": "http://10.19.201.216:4747/video",
+    "camera_url": "http://192.168.1.194:4747/video",
     "model_obb": r"./models/best_plate_obb.pt",
     "model_ocr": r"./models/yolo26n_ocr_best_v2.pt",
     "target_fps": 10,

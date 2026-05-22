@@ -154,7 +154,17 @@ async function pollStatus() {
         // Update banner
         const status = data.status || "WAITING...";
         elements.statusText.textContent = status;
-        elements.statusPlate.textContent = data.last_plate || "—";
+        if (data.last_plate_left != null && data.last_plate_letter != null && data.last_plate_right != null) {
+            elements.statusPlate.innerHTML = formatPlate(
+                data.last_plate_left,
+                data.last_plate_letter,
+                data.last_plate_right
+            );
+        } else if (data.last_plate) {
+            elements.statusPlate.innerHTML = formatPlateFromString(data.last_plate);
+        } else {
+            elements.statusPlate.textContent = "—";
+        }
         elements.statusTime.textContent = data.last_update || "—";
 
         // Set card class for color
@@ -206,7 +216,7 @@ async function pollRecentLogs() {
                 (log) => `
             <tr>
                 <td>${formatTime(log.timestamp)}</td>
-                <td>${log.left_numbers} | ${log.arabic_letter} | ${log.right_numbers}</td>
+                <td>${formatPlate(log.left_numbers, log.arabic_letter, log.right_numbers)}</td>
                 <td>${(log.confidence * 100).toFixed(0)}%</td>
                 <td><span class="status-badge ${log.status.toLowerCase()}">${log.status === "GRANTED" ? "✅" : "🚫"} ${log.status}</span></td>
             </tr>`
@@ -315,7 +325,7 @@ async function loadLogs() {
             <tr>
                 <td>${log.id}</td>
                 <td>${formatTime(log.timestamp)}</td>
-                <td>${log.left_numbers} | ${log.arabic_letter} | ${log.right_numbers}</td>
+                <td>${formatPlate(log.left_numbers, log.arabic_letter, log.right_numbers)}</td>
                 <td>${(log.confidence * 100).toFixed(0)}%</td>
                 <td><span class="status-badge ${log.status.toLowerCase()}">${log.status === "GRANTED" ? "✅" : "🚫"} ${log.status}</span></td>
             </tr>`
@@ -384,6 +394,40 @@ function formatTime(timestamp) {
     });
 }
 
+function escapeHtml(text) {
+    return String(text ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+
+/** Parse legacy "left | letter | right" strings from the API. */
+function formatPlateFromString(plateStr) {
+    const parts = String(plateStr).split("|").map((s) => s.trim());
+    if (parts.length === 3) {
+        return formatPlate(parts[0], parts[1], parts[2]);
+    }
+    return `<span class="plate-display" dir="ltr">${escapeHtml(plateStr)}</span>`;
+}
+
+/** Moroccan plate: left | Arabic letter | right (bdo + grid — immune to bidi reordering). */
+function formatPlate(left, letter, right) {
+    const gridStyle =
+        "display:inline-grid;grid-template-columns:auto auto auto auto auto;" +
+        "column-gap:0.45em;direction:ltr;unicode-bidi:isolate;";
+    return (
+        `<bdo dir="ltr" class="plate-bdo">` +
+        `<span class="plate-display" dir="ltr" lang="en" style="${gridStyle}">` +
+        `<span class="plate-col plate-col-left" style="grid-column:1">${escapeHtml(left)}</span>` +
+        `<span class="plate-col plate-col-sep1" style="grid-column:2" aria-hidden="true">|</span>` +
+        `<span class="plate-col plate-col-letter" style="grid-column:3;direction:ltr;unicode-bidi:bidi-override">${escapeHtml(letter)}</span>` +
+        `<span class="plate-col plate-col-sep2" style="grid-column:4" aria-hidden="true">|</span>` +
+        `<span class="plate-col plate-col-right" style="grid-column:5">${escapeHtml(right)}</span>` +
+        `</span></bdo>`
+    );
+}
+
 function showFormMsg(msg, type) {
     elements.formMsg.textContent = msg;
     elements.formMsg.className = `form-msg ${type}`;
@@ -432,6 +476,7 @@ function configureChartDefaults() {
 }
 
 async function loadAnalytics() {
+    const tbody = document.getElementById("top-plates-body");
     try {
         const data = await apiFetch("/analytics");
         configureChartDefaults();
@@ -440,7 +485,13 @@ async function loadAnalytics() {
         renderDailyChart(data.daily_trend);
         renderTopPlates(data.top_plates);
     } catch {
-        /* server offline */
+        if (chartRatio) { chartRatio.destroy(); chartRatio = null; }
+        if (chartHourly) { chartHourly.destroy(); chartHourly = null; }
+        if (chartDaily) { chartDaily.destroy(); chartDaily = null; }
+        if (tbody) {
+            tbody.innerHTML =
+                '<tr><td colspan="6" class="empty-state">Could not load analytics — is the backend running on port 5000?</td></tr>';
+        }
     }
 }
 
@@ -467,7 +518,18 @@ function renderRatioChart(ratio) {
             maintainAspectRatio: false,
             cutout: "68%",
             plugins: {
-                legend: { position: "bottom", labels: { padding: 16, usePointStyle: true, pointStyleWidth: 10 } },
+                legend: {
+                    position: "bottom",
+                    labels: {
+                        padding: 14,
+                        usePointStyle: false,
+                        boxWidth: 10,
+                        boxHeight: 10,
+                        useBorderRadius: true,
+                        borderRadius: 5,
+                        font: { size: 12, lineHeight: 1 },
+                    },
+                },
                 tooltip: {
                     callbacks: {
                         label: (ctx) => {
@@ -574,7 +636,7 @@ function renderTopPlates(topPlates) {
             (p, i) => `
         <tr>
             <td><span class="rank-cell">${i + 1}</span></td>
-            <td>${p.left_numbers} | ${p.arabic_letter} | ${p.right_numbers}</td>
+            <td>${formatPlate(p.left_numbers, p.arabic_letter, p.right_numbers)}</td>
             <td>${p.total_count}</td>
             <td><span class="status-badge granted">${p.granted_count}</span></td>
             <td><span class="status-badge denied">${p.denied_count}</span></td>

@@ -809,6 +809,50 @@ body::before {
     max-height: 100%;
 }
 
+/* Moroccan plate: explicit grid columns so RTL/bidi cannot swap segments */
+.plate-bdo {
+    direction: ltr;
+    unicode-bidi: isolate;
+}
+
+.plate-display {
+    display: inline-grid !important;
+    grid-template-columns: auto auto auto auto auto;
+    column-gap: 0.45em;
+    align-items: center;
+    direction: ltr !important;
+    unicode-bidi: isolate;
+    white-space: nowrap;
+    text-align: left;
+}
+
+.plate-col-left { grid-column: 1; }
+.plate-col-sep1 { grid-column: 2; }
+.plate-col-letter { grid-column: 3; }
+.plate-col-sep2 { grid-column: 4; }
+.plate-col-right { grid-column: 5; }
+
+.plate-col {
+    direction: ltr !important;
+    unicode-bidi: plaintext;
+}
+
+.plate-col-sep1,
+.plate-col-sep2 {
+    color: var(--text-muted);
+    opacity: 0.65;
+    user-select: none;
+}
+
+.plate-col-letter {
+    text-align: center;
+    min-width: 1.25em;
+}
+
+.data-table td .plate-display {
+    direction: ltr !important;
+}
+
 /* Top plates rank column */
 .rank-cell {
     display: inline-flex;

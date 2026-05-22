@@ -20,23 +20,32 @@ class GateSerialController:
             print(f"⚠️ Serial Connection Failed on {self.port}: {e}")
             self.connected = False
 
-    def open_gate(self):
+    def _send_command(self, command: bytes, label: str):
         if self.connected and self.ser:
             try:
-                self.ser.write(b"OPEN\n")
-                print("⚙️ Sent OPEN command to Gate")
+                self.ser.write(command)
+                print(f"⚙️ Sent {label} command to Gate")
+                return True
             except Exception as e:
                 print(f"⚠️ Failed to send command to gate: {e}")
                 self.connect()
         else:
-            print("⚠️ Cannot open gate: Arduino not connected. Retrying connection...")
+            print(f"⚠️ Cannot send {label}: Arduino not connected. Retrying connection...")
             self.connect()
             if self.connected and self.ser:
                 try:
-                    self.ser.write(b"OPEN\n")
-                    print("⚙️ Sent OPEN command to Gate after reconnect")
+                    self.ser.write(command)
+                    print(f"⚙️ Sent {label} command to Gate after reconnect")
+                    return True
                 except Exception:
                     pass
+        return False
+
+    def open_gate(self):
+        self._send_command(b"OPEN\n", "OPEN")
+
+    def deny_access(self):
+        self._send_command(b"DENY\n", "DENY")
 
     def close(self):
         if self.ser and self.ser.is_open:

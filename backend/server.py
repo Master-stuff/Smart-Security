@@ -14,6 +14,7 @@ import database
 import time
 import threading
 import csv
+import io
 from serial_controller import GateSerialController
 
 # Global gate controller – owns the Arduino serial port
@@ -26,6 +27,9 @@ CORS(app)  # Allow the frontend to make requests from any origin
 system_status = {
     "status": "WAITING...",
     "last_plate": "",
+    "last_plate_left": "",
+    "last_plate_letter": "",
+    "last_plate_right": "",
     "last_update": "",
     "camera_active": False,
 }
@@ -60,13 +64,17 @@ def verify_plate():
     # Update live status for the dashboard
     system_status["status"] = status
     system_status["last_plate"] = f"{left} | {letter} | {right}"
+    system_status["last_plate_left"] = left
+    system_status["last_plate_letter"] = letter
+    system_status["last_plate_right"] = right
     system_status["last_update"] = time.strftime("%Y-%m-%d %H:%M:%S")
     system_status["camera_active"] = True
 
-    # If access is granted, open the gate and increment parking count
     if is_allowed:
         threading.Thread(target=gate_controller.open_gate, daemon=True).start()
         database.increment_car_count()
+    else:
+        threading.Thread(target=gate_controller.deny_access, daemon=True).start()
     
     return jsonify({
         "allowed": is_allowed,
@@ -238,6 +246,19 @@ def manual_gate_open():
 # ANALYTICS
 # ==============================================================================
 
+@app.route("/api/analytics", methods=["GET"])
+def get_analytics():
+    """Returns aggregated analytics for charts and the top-plates table."""
+    stats = database.get_stats()
+    return jsonify({
+        "ratio": {
+            "granted": stats["granted"],
+            "denied": stats["denied"],
+        },
+        "hourly": database.get_hourly_distribution(),
+        "daily_trend": database.get_daily_trend(days=7),
+        "top_plates": database.get_top_plates(limit=10),
+    })
 
 
 # ==============================================================================
